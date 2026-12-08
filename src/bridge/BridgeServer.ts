@@ -17,9 +17,26 @@ export interface BridgeServerOptions {
   staleTimeoutMs?: number;
 }
 
+/**
+ * Turns a listen failure into an error that says what to do. EADDRINUSE is the
+ * common case: a second copy of the server (e.g. one Claude Desktop starts next
+ * to Claude Code) already holds the port.
+ */
+export function describeListenError(err: NodeJS.ErrnoException, port: number): Error {
+  if (err.code === 'EADDRINUSE') {
+    return new Error(
+      `Bridge port ${port} is already in use. Another copy of the server may be holding it. ` +
+        'Set BRIDGE_PORT to a free port, or stop the other copy.',
+    );
+  }
+  return err;
+}
+
 export class BridgeServer {
   private wss: WebSocketServer | null = null;
   private httpServer: Server | null = null;
+  /** Set when start() failed, so requests can say why the bridge is down */
+  private listenError: Error | null = null;
   private executor: ScriptExecutor;
   private options: BridgeServerOptions;
   private connections: Set<WebSocket> = new Set();
@@ -40,9 +57,10 @@ export class BridgeServer {
         this.executor.handleResponse({
           id: request.id,
           type: 'error',
-          error:
-            'Bridge is not connected — the InDesign plugin is not reachable. ' +
-            'Open InDesign and make sure the MCP bridge panel is running.',
+          error: this.listenError
+            ? `Bridge did not start: ${this.listenError.message}`
+            : 'Bridge is not connected — the InDesign plugin is not reachable. ' +
+              'Open InDesign and make sure the MCP bridge panel is running.',
         });
         return;
       }
@@ -56,12 +74,30 @@ export class BridgeServer {
   }
 
   async start(): Promise<void> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       this.httpServer = createServer();
       this.wss = new WebSocketServer({
         server: this.httpServer,
         maxPayload: this.options.maxPayload,
       });
+
+      // Without an 'error' listener a failed listen (EADDRINUSE) is thrown as an
+      // unhandled event and kills the whole MCP process. ws re-emits the HTTP
+      // server's errors on the WebSocketServer, so both need a listener.
+      let listening = false;
+      const onError = (err: NodeJS.ErrnoException) => {
+        if (listening) {
+          logger.error('Bridge server error', { error: err.message });
+          return;
+        }
+        this.wss = null;
+        this.httpServer = null;
+        this.listenError = describeListenError(err, this.options.port);
+        logger.error('Bridge server did not start', { error: this.listenError.message });
+        reject(this.listenError);
+      };
+      this.httpServer.on('error', onError);
+      this.wss.on('error', onError);
 
       this.wss.on('connection', (ws) => {
         this.connections.add(ws);
@@ -120,6 +156,7 @@ export class BridgeServer {
       });
 
       this.httpServer.listen(this.options.port, this.options.host, () => {
+        listening = true;
         logger.info(`Bridge server listening on ${this.options.host}:${this.options.port}`);
         this.startHealthChecks();
         resolve();

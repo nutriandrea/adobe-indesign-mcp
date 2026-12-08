@@ -1,6 +1,7 @@
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import { createServer, type Server as HttpServer } from 'http';
 import type { ScriptExecutor } from './ScriptExecutor.js';
+import { describeListenError } from './BridgeServer.js';
 import { logger } from '../utils/logger.js';
 
 export interface ExpressBridgeOptions {
@@ -84,9 +85,20 @@ export class ExpressBridgeServer {
   }
 
   async start(): Promise<void> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       this.httpServer = createServer(this.app);
+      // Same as BridgeServer: an unlistened 'error' event would crash the process.
+      let listening = false;
+      this.httpServer.on('error', (err: NodeJS.ErrnoException) => {
+        if (listening) {
+          logger.error('Express bridge server error', { error: err.message });
+          return;
+        }
+        this.httpServer = null;
+        reject(describeListenError(err, this.options.port));
+      });
       this.httpServer.listen(this.options.port, this.options.host, () => {
+        listening = true;
         logger.info(`Express bridge server listening on ${this.options.host}:${this.options.port}`);
         resolve();
       });

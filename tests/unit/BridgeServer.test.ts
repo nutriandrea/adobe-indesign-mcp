@@ -11,6 +11,7 @@ const { mockHttpCreateServer, mockHttpServerListen, mockHttpServerClose } = vi.h
     const mockHttpCreateServer = vi.fn().mockReturnValue({
       listen: mockHttpServerListen,
       close: mockHttpServerClose,
+      on: vi.fn(),
     });
     return { mockHttpCreateServer, mockHttpServerListen, mockHttpServerClose };
   },

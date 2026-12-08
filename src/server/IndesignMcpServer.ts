@@ -208,13 +208,22 @@ export class IndesignMcpServer {
     // in-process and needs no listener.
     if (!this.config.comBridge.enabled) {
       this.bridgeServer = new BridgeServer(this.config.bridge, this.executor);
-      await this.bridgeServer.start();
 
       // Feed plugin-pushed change events into the tracker for changes_getStatus
       this.bridgeServer.events.on('document_changed', (payload: unknown) => {
         this.changeTracker.record('document_changed', payload);
         logger.debug('Document change event received', { payload });
       });
+
+      // A bridge that cannot listen (port in use) must not take the MCP server
+      // down with it: stay up, and let InDesign calls report why the bridge is down.
+      try {
+        await this.bridgeServer.start();
+      } catch (err) {
+        logger.error('WebSocket bridge unavailable; MCP tools will report it as not connected', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     if (this.config.httpBridge.enabled) {
@@ -223,7 +232,13 @@ export class IndesignMcpServer {
         this.config.httpBridge,
         this.executor,
       );
-      await this.expressBridgeServer.start();
+      try {
+        await this.expressBridgeServer.start();
+      } catch (err) {
+        logger.error('HTTP bridge unavailable; continuing without it', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
 
     // Connect MCP transport
