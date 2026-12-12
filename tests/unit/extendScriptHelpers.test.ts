@@ -175,6 +175,53 @@ describe('extendScriptHelpers', () => {
     );
   });
 
+  it('maps every FontStatus enum member to a word', async () => {
+    const { EXTENDSCRIPT_HELPERS } = await import(
+      '../../src/bridge/extendScriptHelpers.js'
+    );
+    // Font.isValid is true for a font the document cannot find — verified live
+    // against a document whose font reference was rewritten to an unknown
+    // family — so status is the only honest signal, and every member of the
+    // enum needs a name or a substituted font would read as 'unknown'.
+    expect(EXTENDSCRIPT_HELPERS).toContain('function __fontStatus');
+    for (const member of [
+      'FontStatus.INSTALLED',
+      'FontStatus.NOT_AVAILABLE',
+      'FontStatus.FAUXED',
+      'FontStatus.SUBSTITUTED',
+    ]) {
+      expect(EXTENDSCRIPT_HELPERS, member).toContain(member);
+    }
+    expect(EXTENDSCRIPT_HELPERS).toContain("'not_available'");
+    expect(EXTENDSCRIPT_HELPERS).toContain("'fauxed'");
+    expect(EXTENDSCRIPT_HELPERS).toContain("'substituted'");
+  });
+
+  it('reads the fonts in use without ever scanning the font list', async () => {
+    const { EXTENDSCRIPT_HELPERS } = await import(
+      '../../src/bridge/extendScriptHelpers.js'
+    );
+    // app.fonts[i].status measured ~400 ms per font with 1817 installed fonts,
+    // so a scan is not an option. The helper groups paragraphs instead and asks
+    // status once per distinct font it meets.
+    expect(EXTENDSCRIPT_HELPERS).toContain('function __fontsInUse');
+    expect(EXTENDSCRIPT_HELPERS).toContain('doc.stories');
+    expect(EXTENDSCRIPT_HELPERS).toContain('__fontStatus(font)');
+    expect(EXTENDSCRIPT_HELPERS).not.toContain('app.fonts');
+    expect(EXTENDSCRIPT_HELPERS).not.toContain('doc.fonts');
+  });
+
+  it('takes a paragraph sample without assuming it has a text frame', async () => {
+    const { EXTENDSCRIPT_HELPERS } = await import(
+      '../../src/bridge/extendScriptHelpers.js'
+    );
+    // Paragraphs inside table cells have no parentTextFrames: the access
+    // throws, so it has to be asked defensively or one table stops the audit.
+    expect(EXTENDSCRIPT_HELPERS).toContain('function __paragraphSample');
+    expect(EXTENDSCRIPT_HELPERS).toContain('para.parentTextFrames');
+    expect(EXTENDSCRIPT_HELPERS).toContain('catch (e) { page = null; }');
+  });
+
   it('should not use const or let anywhere in the helpers', async () => {
     const { EXTENDSCRIPT_HELPERS } = await import(
       '../../src/bridge/extendScriptHelpers.js'

@@ -30,11 +30,11 @@
  */
 import { spawn, execFileSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateRawSync } from 'node:zlib';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = process.env.SMOKE_PORT || '8137';
@@ -113,6 +113,101 @@ function writePng(path, [red, green, blue], size = 16) {
       pngChunk('IEND', Buffer.alloc(0)),
     ]),
   );
+}
+
+// ── A tiny zip rewriter ─────────────────────────────────────────────────────
+// The missing-font check needs a document whose font is genuinely not
+// installed, and no API creates one: InDesign refuses to apply a family it
+// cannot find ("La famiglia di font richiesta non è disponibile"). The only
+// honest fixture is a document it already wrote, with the font family renamed
+// inside its IDML package. Rewriting the archive here instead of shelling out
+// to unzip/zip keeps this script on Node alone, the same reason the PNG above
+// is generated in-process.
+
+function readZip(buffer) {
+  const end = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (end < 0) throw new Error('not a zip: no end-of-central-directory record');
+  const count = buffer.readUInt16LE(end + 10);
+  let offset = buffer.readUInt32LE(end + 16);
+  const entries = [];
+  for (let i = 0; i < count; i++) {
+    const method = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+    const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLength);
+    const localNameLength = buffer.readUInt16LE(localOffset + 26);
+    const localExtraLength = buffer.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const raw = buffer.subarray(dataStart, dataStart + compressedSize);
+    entries.push({ name, data: method === 0 ? Buffer.from(raw) : inflateRawSync(raw) });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+function writeZip(entries) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const checksum = crc32(entry.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x21, 12);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(entry.data.length, 18);
+    local.writeUInt32LE(entry.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50, 0);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(20, 6);
+    header.writeUInt16LE(0, 8);
+    header.writeUInt16LE(0, 10);
+    header.writeUInt16LE(0, 12);
+    header.writeUInt16LE(0x21, 14);
+    header.writeUInt32LE(checksum, 16);
+    header.writeUInt32LE(entry.data.length, 20);
+    header.writeUInt32LE(entry.data.length, 24);
+    header.writeUInt16LE(name.length, 28);
+    header.writeUInt32LE(offset, 42);
+
+    parts.push(local, name, entry.data);
+    central.push(header, name);
+    offset += 30 + name.length + entry.data.length;
+  }
+  const directory = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, directory, end]);
+}
+
+// Replaces a font family in every XML part of an IDML package and writes a new
+// archive. Binary parts (the preview) are copied byte for byte.
+function rewriteIdmlFamily(source, target, from, to) {
+  const entries = readZip(readFileSync(source)).map((entry) => {
+    if (!entry.name.endsWith('.xml')) return entry;
+    return {
+      name: entry.name,
+      data: Buffer.from(entry.data.toString('utf8').split(from).join(to), 'utf8'),
+    };
+  });
+  writeFileSync(target, writeZip(entries));
+  return entries.length;
 }
 
 // ── MCP client ──────────────────────────────────────────────────────────────
@@ -208,7 +303,7 @@ async function withDocument(body, { savePath } = {}) {
   await callJson('document_create', { width: 400, height: 400, pages: 1 });
   if (savePath) await callJson('document_save', { filePath: savePath });
   try {
-    await body();
+    return await body();
   } finally {
     const closed = await call('document_close', { saveOptions: 'no' });
     if (closed.isError) console.error(`  could not close the document: ${closed.text}`);
@@ -227,7 +322,13 @@ function shutdown() {
       } catch {}
     }
   }
-  rmSync(workdir, { recursive: true, force: true });
+  // SMOKE_KEEP=1 leaves the throwaway documents on disk, which is the only way
+  // to look at a fixture that InDesign refused to open.
+  if (process.env.SMOKE_KEEP !== '1') {
+    rmSync(workdir, { recursive: true, force: true });
+  } else {
+    console.error(`workdir kept: ${workdir}`);
+  }
 }
 
 async function main() {
@@ -523,6 +624,93 @@ async function main() {
     },
     { savePath: join(workdir, 'typography.indd') },
   );
+
+  // ── Missing font ─────────────────────────────────────────────────────────
+  begin('missing font');
+  const ghost = 'Ghost Font 3000';
+  const sourceIdml = join(workdir, 'missing-source.idml');
+  const missingIdml = join(workdir, 'missing-font.idml');
+
+  // InDesign refuses to apply a family it cannot find, so a missing font
+  // cannot be produced by scripting a document. It can be produced by taking a
+  // document InDesign wrote and renaming the family inside its IDML package,
+  // which is what a document arriving from another machine looks like.
+  const built = await withDocument(async () => {
+    const info = await scriptJson(`
+      var doc = __resolveDocument();
+      var tf = doc.pages[0].textFrames.add({ geometricBounds: [20, 20, 60, 150] });
+      tf.contents = "Riga con un font che non esiste.";
+      tf.paragraphs[0].appliedFont = "Minion Pro";
+      tf.paragraphs[0].fontStyle = "Regular";
+      tf.paragraphs[0].pointSize = 11;
+      doc.exportFile(ExportFormat.INDESIGN_MARKUP, File(${JSON.stringify(sourceIdml)}), false);
+      JSON.stringify({ family: String(tf.paragraphs[0].appliedFont.fontFamily) });
+    `);
+    const clean = await callJson('font_missing_check', {});
+    return { ...info, clean };
+  });
+  check('a document using a real font exports as IDML', built.family.length > 0, String(built.family));
+  check('that document has no missing font', built.clean.count === 0, JSON.stringify(built.clean.missing));
+
+  const parts = rewriteIdmlFamily(sourceIdml, missingIdml, built.family, ghost);
+  check('the IDML package is rewritten in place', parts > 0, `${parts} parts`);
+
+  const opened = await callJson('document_open', { filePath: missingIdml });
+  check('the rewritten package opens', opened.name.length > 0, String(opened.name));
+  try {
+    const audit = await callJson('typography_audit', {});
+    check(
+      'the audit reports the font that is not installed',
+      audit.missingFonts.length === 1,
+      JSON.stringify(audit.missingFonts).slice(0, 200),
+    );
+    check(
+      'the status is the missing one, not installed',
+      audit.missingFonts[0]?.status === 'not_available',
+      String(audit.missingFonts[0]?.status),
+    );
+    check(
+      'the audit names the family the document asks for',
+      audit.missingFonts[0]?.family === ghost,
+      String(audit.missingFonts[0]?.family),
+    );
+    check(
+      'it keeps the postscript name the file carries',
+      audit.missingFonts[0]?.postscriptName === 'MinionPro-Regular',
+      String(audit.missingFonts[0]?.postscriptName),
+    );
+    check(
+      'it counts the paragraphs using the missing font',
+      audit.missingFonts[0]?.paragraphs === 1,
+      String(audit.missingFonts[0]?.paragraphs),
+    );
+    check(
+      'it says which page to find them on',
+      audit.missingFonts[0]?.samples?.[0]?.page === '1',
+      JSON.stringify(audit.missingFonts[0]?.samples?.[0] ?? null),
+    );
+
+    const report = await callJson('font_missing_check', {});
+    check('font_missing_check finds it too', report.count === 1, JSON.stringify(report.missing).slice(0, 200));
+    check(
+      'it reports the same family and status',
+      report.missing[0]?.family === ghost && report.missing[0]?.status === 'not_available',
+      `${report.missing[0]?.family} / ${report.missing[0]?.status}`,
+    );
+    check(
+      'it reports where the font is used',
+      report.missing[0]?.samples?.[0]?.page === '1',
+      JSON.stringify(report.missing[0]?.samples?.[0] ?? null),
+    );
+    check(
+      'it says how much of the document it read',
+      report.fontsInUse === 1 && report.paragraphs === 1 && report.truncated === false,
+      `fonts=${report.fontsInUse} paragraphs=${report.paragraphs} truncated=${report.truncated}`,
+    );
+  } finally {
+    const closed = await call('document_close', { saveOptions: 'no' });
+    if (closed.isError) console.error(`  could not close the document: ${closed.text}`);
+  }
 }
 
 let failure = null;

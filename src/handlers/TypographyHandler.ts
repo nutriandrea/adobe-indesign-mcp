@@ -60,27 +60,6 @@ export class TypographyHandler implements IHandler {
       var __samples = ${params.samplesPerFinding};
       var __noStyleId = __doc.paragraphStyles[0].id;
 
-      var __statusName = function (value) {
-        if (value == FontStatus.NOT_AVAILABLE) { return 'not_available'; }
-        if (value == FontStatus.FAUXED) { return 'fauxed'; }
-        if (value == FontStatus.SUBSTITUTED) { return 'substituted'; }
-        if (value == FontStatus.INSTALLED) { return 'installed'; }
-        return 'unknown';
-      };
-
-      var __sample = function (para) {
-        var page = null;
-        try {
-          if (para.parentTextFrames.length > 0 && para.parentTextFrames[0].parentPage) {
-            page = String(para.parentTextFrames[0].parentPage.name);
-          }
-        } catch (e) { page = null; }
-        var text = '';
-        try { text = String(para.contents); } catch (e) { text = ''; }
-        if (text.length > 60) { text = text.substring(0, 60); }
-        return { page: page, preview: text };
-      };
-
       var __fonts = {};
       var __sizes = {};
       var __styles = {};
@@ -106,7 +85,7 @@ export class TypographyHandler implements IHandler {
                 postscriptName: String(__font.postscriptName),
                 family: String(__font.fontFamily),
                 style: String(__p.fontStyle),
-                status: __statusName(__font.status),
+                status: __fontStatus(__font),
                 paragraphs: 0,
                 samples: []
               };
@@ -128,7 +107,7 @@ export class TypographyHandler implements IHandler {
           }
           __fontRec.paragraphs++;
           if (__fontRec.status != 'installed' && __fontRec.samples.length < __samples) {
-            __fontRec.samples.push(__sample(__p));
+            __fontRec.samples.push(__paragraphSample(__p));
           }
 
           var __leading = 'auto';
@@ -169,12 +148,12 @@ export class TypographyHandler implements IHandler {
           if (__overridden) {
             __styleRec.overridden++;
             if (__styleRec.overriddenSamples.length < __samples) {
-              __styleRec.overriddenSamples.push(__sample(__p));
+              __styleRec.overriddenSamples.push(__paragraphSample(__p));
             }
           }
           if (__style.id == __noStyleId) {
             __unstyled.paragraphs++;
-            if (__unstyled.samples.length < __samples) { __unstyled.samples.push(__sample(__p)); }
+            if (__unstyled.samples.length < __samples) { __unstyled.samples.push(__paragraphSample(__p)); }
           }
         }
       }

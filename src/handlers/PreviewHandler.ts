@@ -148,7 +148,7 @@ export class PreviewHandler implements IHandler {
       var __page = __doc.pages[${params.pageIndex}];
       ${prefLine}
       app.${isJpeg ? 'jpeg' : 'png'}ExportPreferences.pageString = __page.name;
-      __doc.exportFile(ExportFormat.${isJpeg ? 'JPEG_FORMAT' : 'PNG_FORMAT'}, File(${JSON.stringify(tempPath)}));
+      __doc.exportFile(ExportFormat.${isJpeg ? 'JPG' : 'PNG_FORMAT'}, File(${JSON.stringify(tempPath)}));
       'ok';
     `;
 
