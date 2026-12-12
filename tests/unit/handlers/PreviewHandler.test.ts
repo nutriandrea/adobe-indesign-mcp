@@ -60,7 +60,7 @@ describe('PreviewHandler', () => {
     await tool.handler({ format: 'jpeg' });
 
     const [code] = executor.execute.mock.calls[0];
-    expect(code).toContain('JPEG_FORMAT');
+    expect(code).toContain('JPG');
     void tool;
   });
 

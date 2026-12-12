@@ -421,7 +421,7 @@ const exportFormat = formatMap[params.format];
         result.push({
           name: fonts[i].name,
           fontFamily: fonts[i].fontFamily,
-          fontStyle: fonts[i].fontStyle
+          fontStyle: fonts[i].fontStyleName
         });
       }
       JSON.stringify(result);

@@ -52,7 +52,8 @@ export class FontHandler implements IHandler {
       },
       {
         name: 'font_missing_check',
-        description: 'Check for missing fonts in the document',
+        description:
+          'Report the fonts the document uses that are not installed, with how many paragraphs use each and where to find them. Reads the fonts the paragraphs actually carry, because that is where a substituted font shows up — a document opened without its fonts reports them here even though InDesign still lists the family',
         inputSchema: {},
         handler: compose(withLogging('font_missing_check'), withErrorHandling())(this.checkMissingFonts.bind(this)),
       },
@@ -76,7 +77,7 @@ export class FontHandler implements IHandler {
       for (var i = 0; i < fonts.length; i++) {
         result.push({
           fontFamily: fonts[i].fontFamily,
-          fontStyle: fonts[i].fontStyle,
+          fontStyle: fonts[i].fontStyleName,
           postscriptName: fonts[i].postscriptName,
           fontType: fonts[i].fontType
         });
@@ -99,7 +100,7 @@ export class FontHandler implements IHandler {
         if (name.indexOf("${escQuery}") >= 0) {
           result.push({
             fontFamily: fonts[i].fontFamily,
-            fontStyle: fonts[i].fontStyle,
+            fontStyle: fonts[i].fontStyleName,
             postscriptName: fonts[i].postscriptName
           });
         }
@@ -153,19 +154,27 @@ export class FontHandler implements IHandler {
   }
 
   private async checkMissingFonts(_args: unknown, _extra: any): Promise<ToolResult> {
+    // Fonts, not paragraphs: __fontsInUse groups the document's paragraphs by
+    // the font they carry and asks Font.status once per distinct font. The
+    // previous implementation asked doc.fonts[i].isValid, which is true for a
+    // font the document cannot find, and then read fonts[i].fontStyleName, which
+    // Font does not have — so it either reported nothing or threw.
     const code = `
       var doc = __resolveDocument();
-      var fonts = doc.fonts;
+      var inUse = __fontsInUse(doc, 50000, 3);
       var missing = [];
-      for (var i = 0; i < fonts.length; i++) {
-        if (!fonts[i].isValid) {
-          missing.push({
-            fontFamily: fonts[i].fontFamily,
-            fontStyle: fonts[i].fontStyle
-          });
+      for (var i = 0; i < inUse.fonts.length; i++) {
+        if (inUse.fonts[i].status != 'installed') {
+          missing.push(inUse.fonts[i]);
         }
       }
-      JSON.stringify({ missing: missing, count: missing.length });
+      JSON.stringify({
+        missing: missing,
+        count: missing.length,
+        fontsInUse: inUse.fonts.length,
+        paragraphs: inUse.paragraphs,
+        truncated: inUse.truncated
+      });
     `;
     const response = await this.executor.execute(code);
     return formatResponse(response.result);

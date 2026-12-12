@@ -53,12 +53,11 @@ describe('TypographyHandler', () => {
       return mock.execute.mock.calls[0][0] as string;
     }
 
-    it('reads font status through the FontStatus members', async () => {
+    it('asks the shared helper for the font status', async () => {
       const code = await emitted();
-      expect(code).toContain('FontStatus.NOT_AVAILABLE');
-      expect(code).toContain('FontStatus.FAUXED');
-      expect(code).toContain('FontStatus.SUBSTITUTED');
-      expect(code).toContain('FontStatus.INSTALLED');
+      // The FontStatus mapping lives in __fontStatus so the audit and
+      // font_missing_check cannot disagree about what "missing" means.
+      expect(code).toContain('__fontStatus(__font)');
       expect(code).toContain('appliedFont');
     });
 
@@ -74,10 +73,10 @@ describe('TypographyHandler', () => {
       expect(code).toContain('appliedParagraphStyle');
     });
 
-    it('takes the page from the paragraph frames, guarded', async () => {
+    it('samples through the shared, guarded helper', async () => {
       const code = await emitted();
-      expect(code).toContain('parentTextFrames');
-      expect(code).toContain('parentPage.name');
+      expect(code).toContain('__paragraphSample(__p)');
+      expect(code).not.toContain('parentTextFrames');
     });
 
     it('passes the caps into the script', async () => {

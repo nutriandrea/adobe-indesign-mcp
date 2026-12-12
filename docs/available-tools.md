@@ -367,7 +367,7 @@ _5 tools_
 | `font_find` | Search fonts by name |
 | `font_change` | Change font of selected text |
 | `font_glyph_insert` | Insert a special glyph at the cursor position |
-| `font_missing_check` | Check for missing fonts in the document |
+| `font_missing_check` | Report the fonts the document uses that are not installed, with how many paragraphs use each and where to find them. Reads the fonts the paragraphs actually carry, because that is where a substituted font shows up — a document opened without its fonts reports them here even though InDesign still lists the family |
 
 ## Typography
 

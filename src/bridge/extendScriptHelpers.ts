@@ -295,6 +295,103 @@ function __isEmbedded(link) {
   return link.status === LinkStatus.LINK_EMBEDDED;
 }
 
+// ── Font status ──
+// Font.status is a FontStatus enum. Font.isValid is true even for a font the
+// document cannot find — verified against a document whose font reference was
+// rewritten to a family that is not installed — so isValid cannot answer "is
+// this font really here?". Status can:
+function __fontStatus(font) {
+  if (!font) { return 'unknown'; }
+  var status;
+  try { status = font.status; } catch (e) { return 'unknown'; }
+  if (status === FontStatus.INSTALLED) { return 'installed'; }
+  if (status === FontStatus.NOT_AVAILABLE) { return 'not_available'; }
+  if (status === FontStatus.FAUXED) { return 'fauxed'; }
+  if (status === FontStatus.SUBSTITUTED) { return 'substituted'; }
+  return 'unknown';
+}
+
+// ── Where a paragraph sits ──
+// The page is the difference between "40 overrides" and something a person can
+// walk to. Paragraphs inside a table cell have no parentTextFrames, so this
+// asks defensively and reports null rather than throwing.
+function __paragraphSample(para) {
+  var page = null;
+  try {
+    if (para.parentTextFrames.length > 0 && para.parentTextFrames[0].parentPage) {
+      page = String(para.parentTextFrames[0].parentPage.name);
+    }
+  } catch (e) { page = null; }
+  var text = '';
+  try { text = String(para.contents); } catch (e) { text = ''; }
+  if (text.length > 60) { text = text.substring(0, 60); }
+  return { page: page, preview: text };
+}
+
+// ── Fonts in use ──
+// One pass over the document's paragraphs, grouped by font. Two deliberate
+// choices:
+//
+//   - It never enumerates the installed font collection. Asking for
+//     Font.status on that collection measured about 400 ms per font on a machine
+//     with 1817 installed fonts before the probe gave up, so "scan every font" is
+//     not an option. Status is asked once per font the document actually uses.
+//   - It reads the fonts from paragraphs, not from the document's font list,
+//     because a paragraph is where a substituted font shows up. Entries in that
+//     list also carry no fontStyle member, which is how font_missing_check came
+//     to throw on the only branch that could ever have reported anything.
+function __fontsInUse(doc, maxParagraphs, samplesPerFinding) {
+  var max = (typeof maxParagraphs === 'number' && maxParagraphs > 0) ? maxParagraphs : 50000;
+  var sampleCap = (typeof samplesPerFinding === 'number' && samplesPerFinding >= 0) ? samplesPerFinding : 0;
+  var byFont = {};
+  var order = [];
+  var paragraphs = 0;
+  var truncated = false;
+
+  for (var s = 0; s < doc.stories.length && !truncated; s++) {
+    var storyParagraphs = doc.stories[s].paragraphs;
+    for (var i = 0; i < storyParagraphs.length; i++) {
+      if (paragraphs >= max) { truncated = true; break; }
+      var para = storyParagraphs[i];
+      paragraphs++;
+
+      var key = 'unresolved|unknown';
+      var family = 'unresolved';
+      var style = 'unknown';
+      var postscriptName = 'unresolved';
+      var status = 'unknown';
+      try {
+        var font = para.appliedFont;
+        postscriptName = String(font.postscriptName);
+        family = String(font.fontFamily);
+        style = String(para.fontStyle);
+        key = postscriptName + '|' + style;
+        status = __fontStatus(font);
+      } catch (e) {}
+
+      var record = byFont[key];
+      if (!record) {
+        record = {
+          family: family,
+          style: style,
+          postscriptName: postscriptName,
+          status: status,
+          paragraphs: 0,
+          samples: []
+        };
+        byFont[key] = record;
+        order.push(record);
+      }
+      record.paragraphs++;
+      if (record.status !== 'installed' && record.samples.length < sampleCap) {
+        record.samples.push(__paragraphSample(para));
+      }
+    }
+  }
+
+  return { fonts: order, paragraphs: paragraphs, truncated: truncated };
+}
+
 function __fail(msg) { return JSON.stringify({ ok: false, error: String(msg) }); }
 
 function __try(fn) {

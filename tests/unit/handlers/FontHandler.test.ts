@@ -187,38 +187,66 @@ describe('FontHandler', () => {
   });
 
   describe('font_missing_check', () => {
-    it('should call executor.execute with code to check missing fonts', async () => {
+    it('reads the fonts the paragraphs carry instead of the font list', async () => {
       const mock = createMockExecutor();
       mock.execute.mockResolvedValue({ result: JSON.stringify({ missing: [], count: 0 }) });
       const handler = new FontHandler(mock as any);
 
       const tool = handler.tools.find((t) => t.name === 'font_missing_check')!;
-      const result = await tool.handler({}, {});
+      await tool.handler({}, {});
 
-      expect(mock.execute).toHaveBeenCalledTimes(1);
       const code = mock.execute.mock.calls[0][0] as string;
-      expect(code).toContain('doc.fonts');
-      expect(code).toContain('isValid');
-      expect(code).toContain('missing');
-      expect(result.content[0]).toHaveProperty('type', 'text');
+      // doc.fonts[i].isValid is true for a font the document cannot find, and
+      // the old code then read fonts[i].fontStyle, which Font does not have.
+      // The only honest source is the font each paragraph carries.
+      expect(code).toContain('__fontsInUse(doc');
+      expect(code).not.toContain('doc.fonts');
+      expect(code).not.toContain('isValid');
+      expect(code).toContain("!= 'installed'");
     });
 
-    it('should return missing fonts list when fonts are missing', async () => {
+    it('says how much of the document it read', async () => {
+      const mock = createMockExecutor();
+      mock.execute.mockResolvedValue({ result: JSON.stringify({ missing: [], count: 0 }) });
+      const handler = new FontHandler(mock as any);
+      const tool = handler.tools.find((t) => t.name === 'font_missing_check')!;
+      await tool.handler({}, {});
+
+      const code = mock.execute.mock.calls[0][0] as string;
+      expect(code).toContain('fontsInUse:');
+      expect(code).toContain('paragraphs:');
+      expect(code).toContain('truncated:');
+    });
+
+    it('returns the fonts that are not installed, with their samples', async () => {
       const mock = createMockExecutor();
       const resultData = {
-        missing: [{ fontFamily: 'MissingFont', fontStyle: 'Regular' }],
+        missing: [
+          {
+            family: 'Ghost Font 3000',
+            style: 'Regular',
+            postscriptName: 'MinionPro-Regular',
+            status: 'not_available',
+            paragraphs: 1,
+            samples: [{ page: '1', preview: 'Riga con un font che non esiste.' }],
+          },
+        ],
         count: 1,
+        fontsInUse: 1,
+        paragraphs: 1,
+        truncated: false,
       };
-      mock.execute.mockResolvedValue({ result: resultData });
+      mock.execute.mockResolvedValue({ result: JSON.stringify(resultData) });
       const handler = new FontHandler(mock as any);
 
       const tool = handler.tools.find((t) => t.name === 'font_missing_check')!;
       const result = await tool.handler({}, {});
 
-      const text = result.content[0] as any;
-      const parsed = JSON.parse(text.text);
+      const parsed = JSON.parse((result.content[0] as any).text);
       expect(parsed.count).toBe(1);
-      expect(parsed.missing[0].fontFamily).toBe('MissingFont');
+      expect(parsed.missing[0].family).toBe('Ghost Font 3000');
+      expect(parsed.missing[0].status).toBe('not_available');
+      expect(parsed.missing[0].samples[0].page).toBe('1');
     });
   });
 });
