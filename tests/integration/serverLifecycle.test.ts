@@ -36,6 +36,7 @@ vi.mock('../../src/bridge/ComScriptExecutor.js', () => ({
   ComScriptExecutor: vi.fn(() => ({
     execute: vi.fn().mockResolvedValue({ success: true, data: null }),
     cancelAll: vi.fn(),
+    stop: vi.fn().mockResolvedValue(undefined),
     getStatus: vi.fn().mockReturnValue({}),
   })),
 }));
@@ -208,5 +209,79 @@ describe('responseEnvelope success flag wiring', () => {
   it('turns the success envelope on when responseEnvelope.success is true', () => {
     new IndesignMcpServer({ ...mockConfig, responseEnvelope: { success: true } });
     expect(isSuccessEnvelopeEnabled()).toBe(true);
+  });
+});
+
+describe('graceful shutdown', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('stops the Windows COM executor and stays idempotent across repeated shutdown signals', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const { ComScriptExecutor } = await import('../../src/bridge/ComScriptExecutor.js');
+    vi.mocked(ComScriptExecutor).mockClear();
+
+    try {
+      const server = new IndesignMcpServer({
+        ...mockConfig,
+        comBridge: { enabled: true },
+        httpBridge: { ...mockConfig.httpBridge, enabled: false },
+      } as typeof mockConfig);
+
+      const executorInstance = vi.mocked(ComScriptExecutor).mock.results[0]?.value as {
+        cancelAll: ReturnType<typeof vi.fn>;
+        stop: ReturnType<typeof vi.fn>;
+      };
+
+      await server.shutdown();
+      await server.shutdown();
+
+      expect(executorInstance.cancelAll).toHaveBeenCalledTimes(1);
+      expect(executorInstance.stop).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform });
+    }
+  });
+
+  it('triggers shutdown when stdin closes (Windows stdio client disconnect)', async () => {
+    const prevEnd = process.stdin.listeners('end');
+    const prevClose = process.stdin.listeners('close');
+    process.stdin.removeAllListeners('end');
+    process.stdin.removeAllListeners('close');
+
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      const server = new IndesignMcpServer({
+        ...mockConfig,
+        httpBridge: { ...mockConfig.httpBridge, enabled: false },
+      });
+      const shutdownSpy = vi.spyOn(server, 'shutdown');
+
+      try {
+        await server.start();
+      } catch {
+        /* stdio transport may fail in CI */
+      }
+
+      process.stdin.emit('end');
+      process.stdin.emit('close');
+
+      // Allow microtasks from shutdown() to settle
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(shutdownSpy).toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      process.stdin.removeAllListeners('end');
+      process.stdin.removeAllListeners('close');
+      for (const fn of prevEnd) process.stdin.on('end', fn as (...args: unknown[]) => void);
+      for (const fn of prevClose) process.stdin.on('close', fn as (...args: unknown[]) => void);
+    }
   });
 });

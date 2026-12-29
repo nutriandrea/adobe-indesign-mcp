@@ -54,6 +54,7 @@ export class IndesignMcpServer {
   private bridgeServer: BridgeServer | null = null;
   private expressBridgeServer: ExpressBridgeServer | null = null;
   private config: AppConfig;
+  private shuttingDown = false;
 
   constructor(config: AppConfig) {
     this.config = config;
@@ -232,14 +233,24 @@ export class IndesignMcpServer {
 
     logger.info(`MCP server running on ${this.config.server.transport} transport`);
 
-    // Handle shutdown
-    process.on('SIGINT', () => this.shutdown());
-    process.on('SIGTERM', () => this.shutdown());
+    // Handle shutdown (including Windows stdio client disconnect via stdin EOF)
+    process.once('SIGINT', () => void this.shutdown());
+    process.once('SIGTERM', () => void this.shutdown());
+    process.stdin.once('end', () => void this.shutdown());
+    process.stdin.once('close', () => void this.shutdown());
   }
 
   async shutdown(): Promise<void> {
+    if (this.shuttingDown) {
+      return;
+    }
+    this.shuttingDown = true;
     logger.info('Shutting down...');
     this.executor.cancelAll();
+    const stoppable = this.executor as ScriptExecutor & { stop?: () => Promise<void> };
+    if (typeof stoppable.stop === 'function') {
+      await stoppable.stop();
+    }
     if (this.bridgeServer) {
       await this.bridgeServer.stop();
     }
